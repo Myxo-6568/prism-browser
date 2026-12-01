@@ -5,7 +5,7 @@
 Requirements
 ------------
 - Python 3.10 or newer
-- A desktop environment supported by PySide6 and Qt WebEngine
+- A desktop environment supported by PyQt6 and Qt WebEngine
 - A Gemini API key to use Distill and Spectrum AI features
 
 1. Create and activate a virtual environment
@@ -43,8 +43,7 @@ Requirements
 5. Try the main features
 
    - Use the + button or Ctrl/Cmd+T to open a tab. Ctrl/Cmd+L focuses the
-     address bar; Ctrl/Cmd+W closes the current tab; Ctrl/Cmd+S collapses or
-     expands the sidebar. Use the palette button to choose a theme colour.
+     address bar; Ctrl/Cmd+W closes the current tab.
    - Use a tab's context menu to pin/unpin it, bookmark it, or create a
      Spectrum from the page.
    - Select Distill to choose tabs and summarize or compare them. Results are

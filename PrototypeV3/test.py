@@ -5,23 +5,13 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import (
-    QEasingCurve,
-    QSettings,
-    QStandardPaths,
-    QSize,
-    QThreadPool,
-    Qt,
-    QUrl,
-    QVariantAnimation,
-    Slot,
-)
-from PySide6.QtGui import QAction, QColor, QKeySequence
-from PySide6.QtWidgets import (
+from PyQt6.QtCore import QSettings, QStandardPaths, QThreadPool, Qt, QUrl, pyqtSlot
+from PyQt6.QtGui import QAction, QKeySequence
+from PyQt6.QtWidgets import (
     QApplication,
-    QColorDialog,
-    QFrame,
     QHBoxLayout,
+    QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QInputDialog,
@@ -35,13 +25,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtWebEngineCore import QWebEnginePage
-from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWebChannel import QWebChannel
+from PyQt6.QtWebEngineCore import QWebEnginePage
+from PyQt6.QtWebEngineWidgets import QWebEngineView
+from PyQt6.QtWebChannel import QWebChannel
 
 from prism.browser.profile import create_web_profile
-from prism.browser.rounded_view import RoundedWebView
-from prism.browser.tab_model import TabState
 from prism.browser.home_bridge import HomeBridge
 from prism.browser.html_collector import HtmlCollector
 from prism.browser.tabs_sidebar import TabsListWidget
@@ -56,18 +44,14 @@ from prism.storage import (
 from prism.spectrum.bridge import SpectrumBridge
 from prism.spectrum.worker import SpectrumChatWorker
 from prism.ui.distill_dialog import DistillDialog
-from prism.ui.icons import browser_icon
 from prism.ui.library import LibraryDialog
 from prism.ui.logo import load_prism_icon
 from prism.ui.settings import SettingsDialog
 from prism.ui.spectrum_dialog import SpectrumDialog
-from prism.ui.sidebar import Sidebar
-from prism.ui.theme import DEFAULT_ACCENT, ThemePalette, theme_stylesheet
 
 
-HOME_PAGE = (
-    Path(__file__).resolve().parent / "prism" / "ui" / "homepage" / "index.html"
-)
+HOME_URL = "./prism/assets/home.html"
+HOME_PAGE = Path(__file__).resolve().parent / "prism" / "assets" / "home.html"
 SPECTRUM_PAGE = Path(__file__).resolve().parent / "prism" / "assets" / "spectrum.html"
 ACCENTS = {
     "violet": "#6d5ce7",
@@ -88,8 +72,6 @@ class MainWindow(QMainWindow):
         self.web_profile = create_web_profile(QApplication.instance())
         self.theme = self.library.get_setting("theme", "system")
         self.accent = self.library.get_setting("accent", "violet")
-        stored_color = QColor(str(self.settings.value("theme_color", DEFAULT_ACCENT)))
-        self.theme_color = stored_color.name() if stored_color.isValid() else DEFAULT_ACCENT
         self.background_path = self.library.get_setting("home_background", "")
         self._home_bridges: dict[QWebEngineView, HomeBridge] = {}
         self._home_channels: dict[QWebEngineView, QWebChannel] = {}
@@ -111,7 +93,6 @@ class MainWindow(QMainWindow):
         except ValueError:
             self._last_opened_spectrum_id = None
         self.views: list[QWebEngineView] = []
-        self.tab_states: dict[QWebEngineView, TabState] = {}
         self._tab_urls: dict[QWebEngineView, QUrl] = {}
         self.pinned_views: set[QWebEngineView] = set()
         self.bookmarks: list[dict[str, str]] = self._load_bookmarks()
@@ -122,7 +103,6 @@ class MainWindow(QMainWindow):
         self._html_collectors: set[HtmlCollector] = set()
 
         root = QWidget()
-        root.setObjectName("browserRoot")
         root_layout = QHBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
@@ -130,77 +110,120 @@ class MainWindow(QMainWindow):
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(4)
+        self.splitter.setHandleWidth(5)
         root_layout.addWidget(self.splitter)
 
-        self.sidebar = Sidebar()
+        self.sidebar = QWidget()
+        self.sidebar.setObjectName("sidebar")
+        self.sidebar.setMinimumWidth(68)
+        self.sidebar.setMaximumWidth(360)
+        sidebar_layout = QVBoxLayout(self.sidebar)
+        sidebar_layout.setContentsMargins(14, 18, 14, 16)
+        sidebar_layout.setSpacing(10)
         self.splitter.addWidget(self.sidebar)
 
-        # Retain the former QListWidget-backed tab API as a hidden compatibility
-        # model while the visible sidebar is rendered from TabState objects.
-        self.tab_list = TabsListWidget(self)
-        self.tab_list.hide()
+        brand = QHBoxLayout()
+        brand_mark = QLabel()
+        brand_mark.setPixmap(load_prism_icon().pixmap(30, 30))
+        brand_mark.setObjectName("brandMark")
+        brand_name = QLabel("prism")
+        brand_name.setObjectName("brandName")
+        self.brand_name = brand_name
+        brand.addWidget(brand_mark)
+        brand.addWidget(brand_name)
+        brand.addStretch()
+        sidebar_layout.addLayout(brand)
+
+        tabs_header = QHBoxLayout()
+        tabs_label = QLabel("TABS")
+        tabs_label.setObjectName("sectionLabel")
+        self.tabs_label = tabs_label
+        tabs_header.addWidget(tabs_label)
+        tabs_header.addStretch()
+        new_tab_button = QToolButton()
+        new_tab_button.setText("+")
+        new_tab_button.setToolTip("New tab (⌘T)")
+        new_tab_button.clicked.connect(self.add_new_tab)
+        new_tab_button.setObjectName("sidebarAddButton")
+        tabs_header.addWidget(new_tab_button)
+        sidebar_layout.addLayout(tabs_header)
+
+        self.tab_list = TabsListWidget()
+        self.tab_list.setObjectName("tabList")
+        self.tab_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tab_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self.tab_list.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.tab_list.customContextMenuRequested.connect(self.show_tab_menu)
         self.tab_list.currentItemChanged.connect(self.activate_tab_item)
         self.tab_list.model().rowsMoved.connect(self._tab_order_changed)
         self.tab_list.closeRequested.connect(self.close_view)
-        self.bookmark_list = QListWidget(self)
-        self.bookmark_list.hide()
+        sidebar_layout.addWidget(self.tab_list, 1)
+
+        bookmarks_header = QLabel("BOOKMARKS")
+        bookmarks_header.setObjectName("sectionLabel")
+        self.bookmarks_header = bookmarks_header
+        sidebar_layout.addWidget(bookmarks_header)
+        self.bookmark_list = QListWidget()
+        self.bookmark_list.setObjectName("bookmarkList")
+        self.bookmark_list.setMaximumHeight(190)
         self.bookmark_list.itemActivated.connect(self.open_bookmark)
+        sidebar_layout.addWidget(self.bookmark_list)
         self.refresh_bookmarks()
 
-        content_area = QWidget()
-        content_area.setObjectName("contentArea")
-        content_layout = QVBoxLayout(content_area)
-        content_layout.setContentsMargins(8, 8, 8, 8)
-        content_layout.setSpacing(4)
-        content_toolbar = QHBoxLayout()
-        content_toolbar.setContentsMargins(0, 0, 0, 0)
-        content_toolbar.addStretch(1)
-        self.sidebar_toggle_button = QToolButton(content_area)
-        self.sidebar_toggle_button.setObjectName("sidebarToggleButton")
-        self.sidebar_toggle_button.setIcon(browser_icon("sidebar"))
-        self.sidebar_toggle_button.setIconSize(QSize(16, 16))
-        self.sidebar_toggle_button.setFixedSize(28, 28)
-        self.sidebar_toggle_button.setToolTip("Hide sidebar")
-        self.sidebar_toggle_button.setAccessibleName("Toggle sidebar")
-        content_toolbar.addWidget(self.sidebar_toggle_button)
-        content_layout.addLayout(content_toolbar)
-        self.content_card = QFrame(content_area)
-        self.content_card.setObjectName("contentCard")
-        card_layout = QVBoxLayout(self.content_card)
-        card_layout.setContentsMargins(1, 1, 1, 1)
-        card_layout.setSpacing(0)
-        self.pages = QStackedWidget(self.content_card)
-        self.pages.setObjectName("pages")
-        card_layout.addWidget(self.pages, 1)
-        content_layout.addWidget(self.content_card, 1)
-        self.splitter.addWidget(content_area)
+        main = QWidget()
+        main_layout = QVBoxLayout(main)
+        main_layout.setContentsMargins(16, 12, 16, 14)
+        main_layout.setSpacing(10)
+        self.splitter.addWidget(main)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.splitterMoved.connect(self._splitter_moved)
-        self.back_button = self.sidebar.back_button
-        self.forward_button = self.sidebar.forward_button
-        self.reload_button = self.sidebar.reload_button
-        self.search_bar = self.sidebar.address_bar.input
-        self.sidebar.backRequested.connect(self.go_back)
-        self.sidebar.forwardRequested.connect(self.go_forward)
-        self.sidebar.reloadRequested.connect(self.reload_page)
-        self.sidebar.addressSubmitted.connect(self.load_url)
-        self.sidebar.newTabRequested.connect(self.add_new_tab)
-        self.sidebar.tabActivated.connect(self._activate_sidebar_tab)
-        self.sidebar.tabCloseRequested.connect(self.close_view)
-        self.sidebar.bookmarkActivated.connect(self.open_bookmark)
-        self.sidebar.rowContextRequested.connect(self._show_sidebar_context_menu)
-        self.sidebar.reorderRequested.connect(self._reorder_from_sidebar)
-        self.sidebar.pinRequested.connect(self._pin_tab_by_id)
-        self.sidebar.themeRequested.connect(self._choose_theme_color)
-        self.sidebar.toggleRequested.connect(self.toggle_sidebar)
-        self.sidebar_toggle_button.clicked.connect(self.sidebar.toggleRequested)
-        self.bookmark_button = QPushButton("☆", self)
-        self.bookmark_button.hide()
-        self.distill_button = QPushButton("✦  Distill", self)
-        self.distill_button.hide()
-        self._install_menus()
+
+        chrome = QHBoxLayout()
+        chrome.setSpacing(8)
+        self.back_button = self._chrome_button("‹", "Back")
+        self.forward_button = self._chrome_button("›", "Forward")
+        self.reload_button = self._chrome_button("↻", "Reload")
+        self.back_button.clicked.connect(self.go_back)
+        self.forward_button.clicked.connect(self.go_forward)
+        self.reload_button.clicked.connect(self.reload_page)
+        chrome.addWidget(self.back_button)
+        chrome.addWidget(self.forward_button)
+        chrome.addWidget(self.reload_button)
+
+        self.search_bar = QLineEdit()
+        self.search_bar.setObjectName("addressBar")
+        self.search_bar.setPlaceholderText("Search or enter an address")
+        self.search_bar.returnPressed.connect(self.load_url)
+        chrome.addWidget(self.search_bar, 1)
+
+        self.bookmark_button = QPushButton("☆")
+        self.bookmark_button.setObjectName("chromeButton")
+        self.bookmark_button.setToolTip("Bookmark this page")
+        self.bookmark_button.clicked.connect(self.toggle_bookmark)
+        chrome.addWidget(self.bookmark_button)
+
+        self.distill_button = QPushButton("✦  Distill")
+        self.distill_button.setObjectName("distillButton")
+        self.distill_button.clicked.connect(self.distill_tab)
+        chrome.addWidget(self.distill_button)
+        self.spectrum_button = QPushButton("Spectrum")
+        self.spectrum_button.setObjectName("chromeButton")
+        self.spectrum_button.clicked.connect(self.open_spectrum_dialog)
+        chrome.addWidget(self.spectrum_button)
+        self.library_button = QPushButton("Library")
+        self.library_button.setObjectName("chromeButton")
+        self.library_button.clicked.connect(self.open_library)
+        chrome.addWidget(self.library_button)
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.setObjectName("chromeButton")
+        self.settings_button.clicked.connect(self.open_settings)
+        chrome.addWidget(self.settings_button)
+        main_layout.addLayout(chrome)
+
+        self.pages = QStackedWidget()
+        self.pages.setObjectName("pages")
+        main_layout.addWidget(self.pages, 1)
 
         self._install_shortcuts()
         self.apply_theme()
@@ -234,31 +257,16 @@ class MainWindow(QMainWindow):
             self.apply_theme()
 
     def showEvent(self, event):
-        """Refresh sidebar state once the splitter has its real on-screen size."""
+        """Re-evaluate compact mode once the splitter has its real on-screen size."""
         super().showEvent(event)
         self.apply_sidebar_mode()
 
-    def _install_menus(self) -> None:
-        """Expose existing browser and research actions in the native menu bar."""
-        file_menu = self.menuBar().addMenu("&File")
-        new_tab_action = file_menu.addAction("New tab")
-        new_tab_action.triggered.connect(self.add_new_tab)
-        file_menu.addAction("Close tab", self.close_current_tab)
-
-        view_menu = self.menuBar().addMenu("&View")
-        view_menu.addAction("Back", self.go_back)
-        view_menu.addAction("Forward", self.go_forward)
-        view_menu.addAction("Reload", self.reload_page)
-        view_menu.addAction("Toggle sidebar", self.toggle_sidebar)
-        view_menu.addAction("Theme colour…", self._choose_theme_color)
-
-        research_menu = self.menuBar().addMenu("&Research")
-        research_menu.addAction("Bookmark current page", self.toggle_bookmark)
-        research_menu.addAction("Distill tabs…", self.distill_tab)
-        research_menu.addAction("Create Spectrum…", self.open_spectrum_dialog)
-        research_menu.addAction("Open saved Spectrum…", self.open_saved_spectrum)
-        research_menu.addAction("Library…", self.open_library)
-        research_menu.addAction("Settings…", self.open_settings)
+    def _chrome_button(self, text: str, tooltip: str) -> QToolButton:
+        button = QToolButton()
+        button.setText(text)
+        button.setToolTip(tooltip)
+        button.setObjectName("chromeButton")
+        return button
 
     def _install_shortcuts(self):
         modifier = "Meta" if sys.platform == "darwin" else "Ctrl"
@@ -266,7 +274,6 @@ class MainWindow(QMainWindow):
             (f"{modifier}+T", self.add_new_tab),
             (f"{modifier}+W", self.close_current_tab),
             (f"{modifier}+L", self.focus_address_bar),
-            (f"{modifier}+S", self.toggle_sidebar),
             (f"{modifier}+D", self.toggle_bookmark),
             ("8", self.reopen_last_opened_spectrum),
             ("9", self.reopen_last_closed_distillation),
@@ -351,7 +358,7 @@ class MainWindow(QMainWindow):
             url = None
         is_home = url is None
         target_url = QUrl.fromLocalFile(str(HOME_PAGE)) if is_home else url
-        view = RoundedWebView()
+        view = QWebEngineView()
         page = QWebEnginePage(self.web_profile, view)
         view.setPage(page)
         if is_home:
@@ -366,13 +373,6 @@ class MainWindow(QMainWindow):
             self._home_channels[view] = channel
         self.views.append(view)
         self._tab_urls[view] = target_url
-        state = TabState(
-            view=view,
-            url=QUrl(target_url),
-            title=label or "New tab",
-            pinned=view in self.pinned_views,
-        )
-        self.tab_states[view] = state
         self.pages.addWidget(view)
         item = QListWidgetItem(f"◉  {label}")
         item.setData(Qt.ItemDataRole.UserRole, view)
@@ -392,11 +392,6 @@ class MainWindow(QMainWindow):
         view.urlChanged.connect(
             lambda qurl, browser=view: self._record_tab_url(browser, qurl)
         )
-        view.loadStarted.connect(lambda browser=view: self._set_tab_loading(browser, True))
-        view.loadProgress.connect(
-            lambda progress, browser=view: self._set_tab_progress(browser, progress)
-        )
-        view.loadFinished.connect(lambda _ok, browser=view: self._set_tab_loading(browser, False))
         view.load(target_url)
         self._save_session_state()
         self.apply_sidebar_mode()
@@ -404,27 +399,7 @@ class MainWindow(QMainWindow):
 
     def _record_tab_url(self, view: QWebEngineView, url: QUrl):
         self._tab_urls[view] = url
-        state = self.tab_states.get(view)
-        if state is not None:
-            state.url = QUrl(url)
-            state.bookmarked = any(
-                item["url"] == url.toString() for item in self.bookmarks
-            )
-        self._refresh_sidebar()
         self._save_session_state()
-
-    def _set_tab_loading(self, view: QWebEngineView, loading: bool) -> None:
-        state = self.tab_states.get(view)
-        if state is not None:
-            state.loading = loading
-            state.progress = 0 if loading else 100
-            self.sidebar.update_tab_progress(state)
-
-    def _set_tab_progress(self, view: QWebEngineView, progress: int) -> None:
-        state = self.tab_states.get(view)
-        if state is not None:
-            state.progress = progress
-            self.sidebar.update_tab_progress(state)
 
     def current_web_view(self) -> QWebEngineView | None:
         widget = self.pages.currentWidget()
@@ -442,15 +417,6 @@ class MainWindow(QMainWindow):
             self.sync_active_tab()
             self._save_session_state()
 
-    def _activate_sidebar_tab(self, item) -> None:
-        """Activate a tab selected from the visible sidebar."""
-        view = item.view if isinstance(item, TabState) else None
-        if view is None:
-            return
-        list_item = self._item_for_view(view)
-        if list_item is not None:
-            self.tab_list.setCurrentItem(list_item)
-
     def _remember_last_opened_spectrum(self, spectrum_id: int) -> None:
         """Persist the Spectrum most recently brought into view."""
         self._last_opened_spectrum_id = spectrum_id
@@ -460,16 +426,12 @@ class MainWindow(QMainWindow):
         view = self.current_web_view()
         if view is None:
             return
-        self.sidebar.set_address_url(view.url())
+        self.search_bar.setText(view.url().toString())
         self.update_bookmark_button()
         self.back_button.setEnabled(view.history().canGoBack())
         self.forward_button.setEnabled(view.history().canGoForward())
-        self._refresh_sidebar()
 
     def update_tab_title(self, view: QWebEngineView, title: str):
-        state = self.tab_states.get(view)
-        if state is not None:
-            state.title = title.strip() or "New tab"
         item = self._item_for_view(view)
         if item is not None:
             shown_title = title.strip() or "New tab"
@@ -478,26 +440,20 @@ class MainWindow(QMainWindow):
             item.setToolTip(shown_title)
         if view is self.current_web_view():
             self.setWindowTitle(f"{title or 'New tab'} — Prism")
-        self._refresh_sidebar()
 
     def update_tab_icon(self, view: QWebEngineView, icon):
         """Refresh a tab's favicon in the sidebar delegate."""
-        state = self.tab_states.get(view)
-        if state is not None:
-            state.icon = icon
         item = self._item_for_view(view)
         if item is not None:
             item.setIcon(icon)
             self.tab_list.viewport().update()
-        self._refresh_sidebar()
 
     def update_address_bar(self, view: QWebEngineView, qurl: QUrl):
         if view is self.current_web_view():
-            self.sidebar.set_address_url(qurl)
+            self.search_bar.setText(qurl.toString())
             self.update_bookmark_button()
             self.back_button.setEnabled(view.history().canGoBack())
             self.forward_button.setEnabled(view.history().canGoForward())
-            self._refresh_sidebar()
 
     def go_back(self):
         view = self.current_web_view()
@@ -526,20 +482,11 @@ class MainWindow(QMainWindow):
         text = text.strip()
         if not text:
             return
-        candidate = QUrl.fromUserInput(text)
-        explicit_scheme = "://" in text
-        local_host = candidate.host().lower() == "localhost"
-        if (
-            " " in text
-            or not candidate.isValid()
-            or candidate.scheme().lower() not in {"http", "https"}
-            or not candidate.host()
-            or ("." not in candidate.host() and not explicit_scheme and not local_host)
-        ):
+        if " " in text or "." not in text:
             query = QUrl.toPercentEncoding(text).data().decode("ascii")
             url = QUrl(f"https://www.google.com/search?q={query}")
         else:
-            url = candidate
+            url = QUrl.fromUserInput(text)
         view.load(url)
 
     def focus_address_bar(self):
@@ -547,14 +494,12 @@ class MainWindow(QMainWindow):
         self.search_bar.selectAll()
 
     def close_current_tab(self):
-        view = self.current_web_view()
-        if view is not None:
-            self.close_view(view)
+        item = self.tab_list.currentItem()
+        if item is not None:
+            self.close_tab(self.tab_list.row(item))
 
     def close_view(self, view):
         """Close a tab requested by its inline sidebar close affordance."""
-        if view in self.pinned_views:
-            return
         item = self._item_for_view(view)
         if item is not None:
             self.close_tab(self.tab_list.row(item))
@@ -564,14 +509,11 @@ class MainWindow(QMainWindow):
         if item is None:
             return
         view = item.data(Qt.ItemDataRole.UserRole)
-        if view in self.pinned_views:
-            return
         if self.tab_list.count() == 1:
             self.add_new_tab()
         self.tab_list.takeItem(index)
         if view in self.views:
             self.views.remove(view)
-        self.tab_states.pop(view, None)
         distillation_id = self._distillation_tab_ids.pop(view, None)
         if distillation_id is not None:
             self._last_closed_distillation_id = distillation_id
@@ -591,72 +533,28 @@ class MainWindow(QMainWindow):
         self.apply_sidebar_mode()
 
     def show_tab_menu(self, position):
-        """Show the established tab context menu for compatibility callers."""
         item = self.tab_list.itemAt(position)
         if item is None:
             return
         view = item.data(Qt.ItemDataRole.UserRole)
-        global_position = self.tab_list.mapToGlobal(position)
-        self._show_tab_context_menu(view, global_position)
-
-    def _show_sidebar_context_menu(self, item, position: QPoint) -> None:
-        """Open context actions from either a tab row, pinned tile, or bookmark."""
-        if isinstance(item, TabState):
-            self._show_tab_context_menu(item.view, position)
-            return
-        if isinstance(item, dict):
-            view = next(
-                (
-                    tab.view
-                    for tab in self.tab_states.values()
-                    if tab.url.toString() == item.get("url", "")
-                ),
-                None,
-            )
-            self._show_tab_context_menu(view, position, item)
-
-    def _show_tab_context_menu(
-        self,
-        view: QWebEngineView | None,
-        position: QPoint,
-        bookmark: dict[str, str] | None = None,
-    ) -> None:
         menu = QMenu(self)
         pin_action = menu.addAction(
-            "Unpin" if view in self.pinned_views else "Pin"
-        ) if view is not None else None
-        bookmark_url = (
-            bookmark.get("url", "")
-            if bookmark is not None
-            else (view.url().toString() if view is not None else "")
+            "Unpin tab" if view in self.pinned_views else "Pin tab"
         )
-        bookmarked = any(entry["url"] == bookmark_url for entry in self.bookmarks)
-        bookmark_action = menu.addAction(
-            "Remove Bookmark" if bookmarked else "Add to Bookmarks"
-        )
-        duplicate_action = menu.addAction("Duplicate")
-        close_action = menu.addAction("Close tab") if view is not None else None
-        if view is not None and view in self.pinned_views:
-            close_action.setEnabled(False)
-        if view is None:
-            duplicate_action.setEnabled(False)
+        close_action = menu.addAction("Close tab")
         menu.addSeparator()
         create_spectrum_action = menu.addAction("Create Spectrum from tab")
         add_spectrum_action = menu.addAction("Add tab to existing Spectrum")
         add_selection_action = menu.addAction("Add selection to Spectrum")
-        is_spectrum = view in self._spectrum_tab_ids if view is not None else True
+        is_spectrum = view in self._spectrum_tab_ids
         create_spectrum_action.setEnabled(not is_spectrum)
         add_spectrum_action.setEnabled(not is_spectrum)
         add_selection_action.setEnabled(not is_spectrum)
-        selected = menu.exec(position)
-        if selected is pin_action and view is not None:
+        selected = menu.exec(self.tab_list.mapToGlobal(position))
+        if selected is pin_action:
             self.toggle_pin(view)
-        elif selected is bookmark_action:
-            self.toggle_bookmark(view=view, url=bookmark_url)
-        elif selected is duplicate_action and view is not None:
-            self._duplicate_tab(view)
         elif selected is close_action:
-            self.close_view(view)
+            self.close_tab(self.tab_list.row(item))
         elif selected is create_spectrum_action:
             self.create_spectrum_from_current_tab(view)
         elif selected is add_spectrum_action:
@@ -724,7 +622,7 @@ class MainWindow(QMainWindow):
         worker.signals.error.connect(self._spectrum_curation_failed)
         self.thread_pool.start(worker)
 
-    @Slot(int, str, str, str, str, str, str)
+    @pyqtSlot(int, str, str, str, str, str, str)
     def _spectrum_curation_succeeded(
         self,
         task_id: int,
@@ -774,7 +672,7 @@ class MainWindow(QMainWindow):
         if spectrum_id is not None:
             self.add_spectrum_tab(spectrum_id)
 
-    @Slot(int, str)
+    @pyqtSlot(int, str)
     def _spectrum_curation_failed(self, task_id: int, message: str) -> None:
         """Report AI curation failures without creating an incomplete Spectrum."""
         self._distill_workers.pop(task_id, None)
@@ -995,31 +893,7 @@ class MainWindow(QMainWindow):
         if spectrum_id is not None:
             self.add_spectrum_tab(spectrum_id)
 
-    def _duplicate_tab(self, view: QWebEngineView) -> None:
-        """Duplicate a normal page or reopen its local Prism representation."""
-        spectrum_id = self._spectrum_tab_ids.get(view)
-        if spectrum_id is not None:
-            self.add_spectrum_tab(spectrum_id, duplicate=True)
-            return
-        distillation_id = self._distillation_tab_ids.get(view)
-        if distillation_id is not None:
-            try:
-                record = self.library.get_distillation(distillation_id)
-            except sqlite3.Error as exc:
-                QMessageBox.warning(self, "Library error", str(exc))
-                return
-            if record is not None:
-                self.open_distillation_record(record)
-            return
-        if view in self._home_bridges:
-            self.add_new_tab()
-            return
-        target = self._tab_urls.get(view, view.url())
-        self.add_new_tab(QUrl(target), view.title() or "Duplicate")
-
-    def add_spectrum_tab(
-        self, spectrum_id: int, duplicate: bool = False
-    ) -> QWebEngineView | None:
+    def add_spectrum_tab(self, spectrum_id: int) -> QWebEngineView | None:
         """Open a saved Spectrum in a local editor tab, or focus it if open."""
         try:
             record = self.spectrums.get_spectrum(spectrum_id)
@@ -1030,15 +904,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Spectrum", "The selected Spectrum was not found.")
             return None
         self._remember_last_opened_spectrum(spectrum_id)
-        if not duplicate:
-            for existing_view, existing_id in self._spectrum_tab_ids.items():
-                if existing_id == spectrum_id:
-                    item = self._item_for_view(existing_view)
-                    if item is not None:
-                        self.tab_list.setCurrentItem(item)
-                    return existing_view
+        for existing_view, existing_id in self._spectrum_tab_ids.items():
+            if existing_id == spectrum_id:
+                item = self._item_for_view(existing_view)
+                if item is not None:
+                    self.tab_list.setCurrentItem(item)
+                return existing_view
 
-        view = RoundedWebView()
+        view = QWebEngineView()
         page = QWebEnginePage(self.web_profile, view)
         view.setPage(page)
         bridge = SpectrumBridge(
@@ -1066,9 +939,6 @@ class MainWindow(QMainWindow):
         self.views.append(view)
         target_url = QUrl.fromLocalFile(str(SPECTRUM_PAGE))
         self._tab_urls[view] = target_url
-        self.tab_states[view] = TabState(
-            view=view, url=QUrl(target_url), title=record.title
-        )
         self.pages.addWidget(view)
         item = QListWidgetItem(f"◉  {record.title[:28]}")
         item.setData(Qt.ItemDataRole.UserRole, view)
@@ -1084,11 +954,6 @@ class MainWindow(QMainWindow):
         view.urlChanged.connect(
             lambda qurl, browser=view: self.update_address_bar(browser, qurl)
         )
-        view.loadStarted.connect(lambda browser=view: self._set_tab_loading(browser, True))
-        view.loadProgress.connect(
-            lambda progress, browser=view: self._set_tab_progress(browser, progress)
-        )
-        view.loadFinished.connect(lambda _ok, browser=view: self._set_tab_loading(browser, False))
         view.load(target_url)
         self._save_session_state()
         self.apply_sidebar_mode()
@@ -1527,38 +1392,20 @@ class MainWindow(QMainWindow):
         chat_worker.provide_tool_result(request_id, {"error": message})
 
     def toggle_pin(self, view: QWebEngineView):
-        if view not in self.views:
-            return
         if view in self.pinned_views:
             self.pinned_views.remove(view)
         else:
             self.pinned_views.add(view)
-        state = self.tab_states.get(view)
-        if state is not None:
-            state.pinned = view in self.pinned_views
         self._reorder_tabs()
-
-    def _pin_tab_by_id(self, tab_id: str) -> None:
-        view = next(
-            (tab.view for tab in self.tab_states.values() if tab.id == tab_id), None
-        )
-        if view is not None and view not in self.pinned_views:
-            self.toggle_pin(view)
 
     def _reorder_tabs(self):
         current = self.current_web_view()
         ordered = [v for v in self.views if v in self.pinned_views]
         ordered += [v for v in self.views if v not in self.pinned_views]
-        self.views = ordered
         self.tab_list.blockSignals(True)
         self.tab_list.clear()
         for view in ordered:
             title = view.title().strip() or "New tab"
-            state = self.tab_states.get(view)
-            if state is not None:
-                state.pinned = view in self.pinned_views
-                state.title = title
-                state.url = self._tab_urls.get(view, view.url())
             prefix = "◆" if view in self.pinned_views else "◉"
             item = QListWidgetItem(f"{prefix}  {title[:28]}")
             item.setData(Qt.ItemDataRole.UserRole, view)
@@ -1569,7 +1416,7 @@ class MainWindow(QMainWindow):
                 self.tab_list.setCurrentItem(item)
         self.tab_list.blockSignals(False)
         self._save_session_state()
-        self._refresh_sidebar()
+        self.apply_sidebar_mode()
 
     def _tab_order_changed(self, *_args):
         """Keep browser view order synchronized with dragged sidebar rows."""
@@ -1579,132 +1426,54 @@ class MainWindow(QMainWindow):
         ]
         self._save_session_state()
 
-    def _reorder_from_sidebar(self, source_id: str, target_id: str) -> None:
-        """Move a dragged tab before another unpinned tab or to the list end."""
-        source = next(
-            (tab.view for tab in self.tab_states.values() if tab.id == source_id), None
-        )
-        target = next(
-            (tab.view for tab in self.tab_states.values() if tab.id == target_id), None
-        )
-        if source is None:
-            return
-        if source in self.pinned_views:
-            self.pinned_views.remove(source)
-        self.views.remove(source)
-        state = self.tab_states.get(source)
-        if state is not None:
-            state.pinned = False
-        if target is not None and target in self.views:
-            self.views.insert(self.views.index(target), source)
-        else:
-            self.views.append(source)
-        self._reorder_tabs()
-
     def _splitter_moved(self, position: int, _index: int):
-        """Remember the sidebar size unless a collapse animation is running."""
-        if position > 0 and not getattr(self, "_animating_sidebar", False):
-            self.library.set_setting("sidebar_width", str(position))
-            self._saved_sidebar_width = position
-
-    def toggle_sidebar(self) -> None:
-        """Animate the sidebar between its saved width and a collapsed state."""
-        self._sidebar_collapsed = not getattr(self, "_sidebar_collapsed", False)
-        self.sidebar_toggle_button.setToolTip(
-            "Show sidebar" if self._sidebar_collapsed else "Hide sidebar"
-        )
-        current = self.sidebar.width()
-        if self._sidebar_collapsed:
-            if current > 0:
-                self._saved_sidebar_width = max(200, min(360, current))
-            target = 0
-        else:
-            target = max(200, min(360, getattr(self, "_saved_sidebar_width", 260)))
-        self.sidebar.setMinimumWidth(0)
-        self.splitter.setCollapsible(0, True)
-        animation = QVariantAnimation(self)
-        animation.setDuration(170)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        animation.setStartValue(current)
-        animation.setEndValue(target)
-        self._animating_sidebar = True
-        animation.valueChanged.connect(
-            lambda value: self.splitter.setSizes(
-                [int(value), max(1, self.splitter.width() - int(value))]
-            )
-        )
-
-        def finish() -> None:
-            self._animating_sidebar = False
-            if not self._sidebar_collapsed:
-                self.sidebar.setMinimumWidth(200)
-                self.splitter.setSizes(
-                    [target, max(1, self.splitter.width() - target)]
-                )
-            else:
-                self.sidebar.setMinimumWidth(0)
-
-        animation.finished.connect(finish)
-        self._sidebar_animation = animation
-        animation.start()
+        """Remember the sidebar size and apply icon-only compact mode."""
+        self.library.set_setting("sidebar_width", str(position))
+        self.apply_sidebar_mode()
 
     def _restore_sidebar_width(self):
         """Restore the saved sidebar width, using the default on invalid values."""
         try:
-            width = max(200, min(360, int(self.library.get_setting("sidebar_width", "260"))))
+            width = max(
+                68, min(360, int(self.library.get_setting("sidebar_width", "248")))
+            )
         except ValueError:
-            width = 260
-        self._saved_sidebar_width = width
-        self._sidebar_collapsed = False
+            width = 248
         self.splitter.setSizes([width, max(600, self.width() - width)])
         self.apply_sidebar_mode()
 
     def apply_sidebar_mode(self):
-        """Refresh visible sidebar sections from the current tab model."""
-        self._refresh_sidebar()
+        """Switch sidebar labels and bookmark list for compact widths."""
+        compact = self.sidebar.width() < 126
+        self.tabs_label.setVisible(not compact)
+        self.bookmarks_header.setVisible(not compact)
+        self.bookmark_list.setVisible(not compact)
+        self.brand_name.setVisible(not compact)
+        self.tab_list.compact = compact
+        self.tab_list.viewport().update()
+        for index in range(self.tab_list.count()):
+            item = self.tab_list.item(index)
+            view = item.data(Qt.ItemDataRole.UserRole)
+            title = view.title().strip() or "New tab"
+            prefix = "◆" if view in self.pinned_views else "◉"
+            item.setText(f"{prefix}  {title[:28]}")
+            item.setIcon(view.icon())
 
-    def _refresh_sidebar(self) -> None:
-        if not hasattr(self, "sidebar"):
+    def toggle_bookmark(self):
+        view = self.current_web_view()
+        if view is None or not view.url().isValid():
             return
-        tabs = [self.tab_states[view] for view in self.views if view in self.tab_states]
-        active_view = self.current_web_view()
-        active = self.tab_states.get(active_view) if active_view is not None else None
-        for state in tabs:
-            state.pinned = state.view in self.pinned_views
-            state.bookmarked = any(
-                entry["url"] == state.url.toString() for entry in self.bookmarks
-            )
-        can_go_back = bool(active_view and active_view.history().canGoBack())
-        can_go_forward = bool(active_view and active_view.history().canGoForward())
-        palette = ThemePalette.from_color(self.theme_color)
-        self.sidebar.refresh(
-            tabs, self.bookmarks, active, can_go_back, can_go_forward, palette.accent
-        )
-
-    def toggle_bookmark(
-        self,
-        view: QWebEngineView | None = None,
-        url: str | None = None,
-    ):
-        view = view or self.current_web_view()
-        if url is None:
-            if view is None or not self._is_web_url(view.url()):
-                return
-            url = view.url().toString()
-        target = QUrl(url)
-        if not self._is_web_url(target):
-            return
+        url = view.url().toString()
         existing = next((entry for entry in self.bookmarks if entry["url"] == url), None)
         if existing:
             self.bookmarks.remove(existing)
         else:
             self.bookmarks.append(
-                {"title": (view.title() if view is not None else "") or url, "url": url}
+                {"title": view.title() or url, "url": url}
             )
         self._save_bookmarks()
         self.refresh_bookmarks()
         self.update_bookmark_button()
-        self._refresh_sidebar()
 
     def update_bookmark_button(self):
         view = self.current_web_view()
@@ -1726,27 +1495,10 @@ class MainWindow(QMainWindow):
             item.setToolTip(entry["url"])
             self.bookmark_list.addItem(item)
 
-    def open_bookmark(self, item):
-        """Open a saved bookmark, switching to an already-open matching tab."""
-        url = (
-            item.get("url", "")
-            if isinstance(item, dict)
-            else item.data(Qt.ItemDataRole.UserRole)
-        )
-        existing = next(
-            (tab.view for tab in self.tab_states.values() if tab.url.toString() == url),
-            None,
-        )
-        if existing is not None:
-            list_item = self._item_for_view(existing)
-            if list_item is not None:
-                self.tab_list.setCurrentItem(list_item)
-            return
+    def open_bookmark(self, item: QListWidgetItem):
         view = self.current_web_view()
-        if view is None:
-            self.add_new_tab(QUrl(url))
-        else:
-            view.load(QUrl(url))
+        if view:
+            view.load(QUrl(item.data(Qt.ItemDataRole.UserRole)))
 
     def _item_for_view(self, view: QWebEngineView) -> QListWidgetItem | None:
         for index in range(self.tab_list.count()):
@@ -1887,7 +1639,7 @@ class MainWindow(QMainWindow):
         worker.signals.error.connect(self._distillation_failed)
         self.thread_pool.start(worker)
 
-    @Slot(int, str, str, str, str, str, str)
+    @pyqtSlot(int, str, str, str, str, str, str)
     def _distillation_succeeded(
         self,
         task_id: int,
@@ -1927,7 +1679,7 @@ class MainWindow(QMainWindow):
         finally:
             self._finish_distillation()
 
-    @Slot(int, str)
+    @pyqtSlot(int, str)
     def _distillation_failed(self, task_id: int, message: str):
         self._distill_workers.pop(task_id, None)
         self._finish_distillation()
@@ -1946,29 +1698,38 @@ class MainWindow(QMainWindow):
 
     def _home_appearance(self) -> dict[str, str]:
         """Build appearance values shared with the homepage and generated pages."""
-        palette = ThemePalette.from_color(self.theme_color)
         background_url = ""
         if self.background_path and Path(self.background_path).is_file():
             background_url = QUrl.fromLocalFile(self.background_path).toString()
         return {
-            "theme": "dark",
-            "accent": palette.accent,
+            "theme": self._resolved_theme(),
+            "accent": ACCENTS.get(self.accent, ACCENTS["violet"]),
             "backgroundUrl": background_url,
         }
 
     def _theme_variables(self) -> str:
         """Return CSS variables for distill and future local web surfaces."""
-        palette = ThemePalette.from_color(self.theme_color)
-        colors = {
-            "page-bg": palette.sidebar,
-            "card-bg": palette.surface,
-            "text": "#f5f5f5",
-            "muted": "#a4a4ab",
-            "border": palette.card_border,
-            "code-bg": "#202024",
-            "quote-bg": "#211a19",
-            "accent": palette.accent,
-        }
+        if self._resolved_theme() == "dark":
+            colors = {
+                "page-bg": "#17181d",
+                "card-bg": "#202127",
+                "text": "#e9e9ee",
+                "muted": "#a2a4af",
+                "border": "#373943",
+                "code-bg": "#292b33",
+                "quote-bg": "#292738",
+            }
+        else:
+            colors = {
+                "page-bg": "#f5f6f8",
+                "card-bg": "#ffffff",
+                "text": "#24252b",
+                "muted": "#737681",
+                "border": "#e6e7eb",
+                "code-bg": "#f1f2f5",
+                "quote-bg": "#f7f6ff",
+            }
+        colors["accent"] = ACCENTS.get(self.accent, ACCENTS["violet"])
         declarations = ";".join(
             f"--{name}:{value}" for name, value in colors.items()
         )
@@ -1983,50 +1744,15 @@ class MainWindow(QMainWindow):
 
     def apply_theme(self):
         """Apply selected colors to browser chrome and local pages."""
-        palette = ThemePalette.from_color(self.theme_color)
-        self.setStyleSheet(theme_stylesheet(self.theme_color))
-        if hasattr(self, "sidebar"):
-            self.sidebar.update_row_theme(palette.accent)
+        dark = self._resolved_theme() == "dark"
+        self.setStyleSheet(
+            self._stylesheet(dark, ACCENTS.get(self.accent, ACCENTS["violet"]))
+        )
         appearance = self._home_appearance()
-        for view, bridge in self._home_bridges.items():
+        for bridge in self._home_bridges.values():
             bridge.set_appearance(appearance)
-            view.page().runJavaScript(
-                "document.documentElement.style.setProperty('--accent', "
-                + json.dumps(palette.accent)
-                + ");"
-            )
         for bridge in self._spectrum_bridges.values():
             bridge.set_appearance(appearance)
-
-    def _choose_theme_color(self) -> None:
-        """Pick and persist a new accent color, applying it without restart."""
-        selected = QColorDialog.getColor(
-            QColor(self.theme_color), self, "Choose theme colour"
-        )
-        if not selected.isValid():
-            return
-        start = QColor(self.theme_color)
-        current_animation = getattr(self, "_theme_animation", None)
-        if current_animation is not None:
-            current_animation.stop()
-        self.settings.setValue("theme_color", selected.name())
-        animation = QVariantAnimation(self)
-        animation.setDuration(170)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        animation.setStartValue(start)
-        animation.setEndValue(selected)
-        animation.valueChanged.connect(self._apply_theme_frame)
-        animation.finished.connect(self.apply_theme)
-        self._theme_animation = animation
-        animation.start()
-
-    def _apply_theme_frame(self, color: QColor) -> None:
-        """Interpolate the derived palette during live accent transitions."""
-        self.theme_color = color.name()
-        self.setStyleSheet(theme_stylesheet(self.theme_color))
-        self.sidebar.update_row_theme(
-            ThemePalette.from_color(self.theme_color).accent
-        )
 
     def open_settings(self):
         """Open appearance settings and persist any confirmed changes."""
@@ -2067,9 +1793,6 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Settings error", str(exc))
             return
         self.theme = dialog.theme
-        if dialog.accent != self.accent:
-            self.theme_color = ACCENTS.get(dialog.accent, DEFAULT_ACCENT)
-            self.settings.setValue("theme_color", self.theme_color)
         self.accent = dialog.accent
         self.background_path = background_path
         self.apply_theme()
@@ -2094,9 +1817,79 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _stylesheet(dark: bool, accent: str) -> str:
-        """Compatibility wrapper for callers using the former stylesheet helper."""
-        del dark
-        return theme_stylesheet(accent)
+        """Build native browser chrome styles from one light/dark token set."""
+        if dark:
+            window = "#191a20"
+            sidebar = "#202127"
+            surface = "#25262d"
+            text = "#e9e9ee"
+            muted = "#a2a4af"
+            border = "#373943"
+            hover = "#30313a"
+            selected = "#33304a"
+            selected_text = "#d1caff"
+        else:
+            window = "#f7f7f8"
+            sidebar = "#f0f0f2"
+            surface = "#ffffff"
+            text = "#292932"
+            muted = "#85858f"
+            border = "#e4e4e8"
+            hover = "#e8e7ed"
+            selected = "#e9e6ff"
+            selected_text = "#4439a9"
+        return f"""
+            QMainWindow, QWidget#pages {{ background: {window}; }}
+            QWidget#sidebar {{
+                background: {sidebar}; border-right: 1px solid {border};
+            }}
+            QSplitter::handle {{ background: {border}; width: 5px; }}
+            QSplitter::handle:hover {{ background: {accent}; }}
+            QLabel#brandName {{ color: {text}; font-size: 20px; font-weight: 700; }}
+            QLabel#sectionLabel {{
+                color: {muted}; font-size: 10px; font-weight: 700;
+                letter-spacing: 1px; padding: 8px 4px 2px;
+            }}
+            QListWidget {{
+                background: transparent; border: 0; outline: 0;
+                color: {text}; font-size: 13px; padding: 0;
+            }}
+            QListWidget::item {{
+                border-radius: 7px; padding: 9px 10px; margin: 1px 0;
+            }}
+            QListWidget::item:hover {{ background: {hover}; }}
+            QListWidget::item:selected {{
+                background: {selected}; color: {selected_text};
+            }}
+            QToolButton#sidebarAddButton {{
+                color: {muted}; background: transparent; border: 0;
+                border-radius: 6px; font-size: 18px;
+                min-width: 26px; min-height: 26px;
+            }}
+            QToolButton#sidebarAddButton:hover {{ background: {hover}; }}
+            QToolButton#chromeButton, QPushButton#chromeButton {{
+                color: {text}; background: {surface}; border: 1px solid {border};
+                border-radius: 9px; min-width: 34px; min-height: 34px;
+                font-size: 13px; padding: 0 10px;
+            }}
+            QToolButton#chromeButton:hover, QPushButton#chromeButton:hover {{
+                background: {hover};
+            }}
+            QLineEdit#addressBar {{
+                background: {surface}; border: 1px solid {border};
+                border-radius: 11px; padding: 9px 14px; color: {text};
+                font-size: 13px; selection-background-color: {selected};
+            }}
+            QLineEdit#addressBar:focus {{ border: 1px solid {accent}; }}
+            QPushButton#distillButton {{
+                color: white; background: {accent}; border: 0;
+                border-radius: 10px; padding: 0 15px; min-height: 36px;
+                font-size: 13px; font-weight: 600;
+            }}
+            QPushButton#distillButton:hover {{ background: {accent}; }}
+            QPushButton#distillButton:disabled {{ background: {muted}; }}
+            QWebEngineView {{ background: {surface}; }}
+        """
 
 
 if __name__ == "__main__":

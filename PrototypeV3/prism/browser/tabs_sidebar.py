@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPalette
-from PySide6.QtWidgets import (
+from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPalette
+from PyQt6.QtWidgets import (
     QApplication,
     QListWidget,
     QStyledItemDelegate,
@@ -161,7 +161,7 @@ class TabItemDelegate(QStyledItemDelegate):
 class TabsListWidget(QListWidget):
     """Tab list that displays the close button and supports internal reordering."""
 
-    closeRequested = Signal(object)
+    closeRequested = pyqtSignal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)

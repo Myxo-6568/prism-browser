@@ -13,7 +13,7 @@ from typing import Any
 from dotenv import dotenv_values
 from google import genai
 from google.genai import types
-from PySide6.QtCore import QObject, QRunnable, QStandardPaths, Signal, Slot
+from PyQt6.QtCore import QObject, QRunnable, QStandardPaths, pyqtSignal, pyqtSlot
 
 from prism.distill.core import (
     ENV_FILE,
@@ -93,12 +93,12 @@ TOOL_DECLARATIONS = [
 class SpectrumChatSignals(QObject):
     """Signals for streamed chat output and main-thread tool execution."""
 
-    started = Signal()
-    chunk = Signal(str)
-    resetStream = Signal()
-    toolRequested = Signal(str, str, str)
-    finished = Signal(str)
-    error = Signal(str)
+    started = pyqtSignal()
+    chunk = pyqtSignal(str)
+    resetStream = pyqtSignal()
+    toolRequested = pyqtSignal(str, str, str)
+    finished = pyqtSignal(str)
+    error = pyqtSignal(str)
 
 
 class SpectrumChatWorker(QRunnable):
@@ -252,7 +252,7 @@ class SpectrumChatWorker(QRunnable):
                 time.sleep(0.5 * (2**attempt))
         raise RuntimeError("Spectrum chat failed after all retry attempts.")
 
-    @Slot()
+    @pyqtSlot()
     def run(self) -> None:
         """Generate the assistant turn and execute up to eight approved tools."""
         self.signals.started.emit()

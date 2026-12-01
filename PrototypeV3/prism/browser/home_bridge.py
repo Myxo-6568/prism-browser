@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
 
 class HomeBridge(QObject):
     """Expose homepage search and appearance settings to local page JavaScript."""
 
-    searchRequested = Signal(str)
-    appearanceChanged = Signal(str)
+    searchRequested = pyqtSignal(str)
+    appearanceChanged = pyqtSignal(str)
 
     def __init__(self, appearance: dict[str, str], parent=None):
         super().__init__(parent)
@@ -22,12 +22,12 @@ class HomeBridge(QObject):
         self._appearance = appearance
         self.appearanceChanged.emit(json.dumps(appearance))
 
-    @Slot(str)
+    @pyqtSlot(str)
     def search(self, text: str) -> None:
         """Forward a homepage search request to its owning browser tab."""
         self.searchRequested.emit(text)
 
-    @Slot(result=str)
+    @pyqtSlot(result=str)
     def get_appearance(self) -> str:
         """Return encoded theme, accent, and optional background image URL."""
         return json.dumps(self._appearance)

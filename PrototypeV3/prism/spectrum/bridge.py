@@ -10,9 +10,9 @@ import re
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QStandardPaths, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QImage
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PyQt6.QtCore import QObject, QStandardPaths, QTimer, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QImage
+from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from prism.distill.core import _render_markdown
 from prism.storage import SpectrumRepository
@@ -25,12 +25,12 @@ IMAGE_FETCH_TIMEOUT_MS = 20_000
 class SpectrumBridge(QObject):
     """Expose a Spectrum record and persistence operations to its local editor."""
 
-    errorOccurred = Signal(str)
-    appearanceChanged = Signal(str)
-    chatRequested = Signal(str, str)
-    insertRequested = Signal(str, str)
-    imageFetched = Signal(str, str, str)
-    imageFetchFailed = Signal(str, str)
+    errorOccurred = pyqtSignal(str)
+    appearanceChanged = pyqtSignal(str)
+    chatRequested = pyqtSignal(str, str)
+    insertRequested = pyqtSignal(str, str)
+    imageFetched = pyqtSignal(str, str, str)
+    imageFetchFailed = pyqtSignal(str, str)
 
     def __init__(
         self,
@@ -51,12 +51,12 @@ class SpectrumBridge(QObject):
         self._appearance = appearance
         self.appearanceChanged.emit(json.dumps(appearance))
 
-    @Slot(result=str)
+    @pyqtSlot(result=str)
     def get_appearance(self) -> str:
         """Return the active browser theme and accent."""
         return json.dumps(self._appearance)
 
-    @Slot(result=str)
+    @pyqtSlot(result=str)
     def get_spectrum(self) -> str:
         """Return the record and ordered blocks as JSON."""
         try:
@@ -85,7 +85,7 @@ class SpectrumBridge(QObject):
             }
         )
 
-    @Slot(str, result=str)
+    @pyqtSlot(str, result=str)
     def save_spectrum(self, encoded: str) -> str:
         """Persist the editor's current title and ordered block data."""
         try:
@@ -107,12 +107,12 @@ class SpectrumBridge(QObject):
             return ""
         return self.get_spectrum()
 
-    @Slot(str, result=str)
+    @pyqtSlot(str, result=str)
     def render_markdown(self, source: str) -> str:
         """Render and sanitize Markdown using the application's Phase 1 pipeline."""
         return _render_markdown(source)
 
-    @Slot(str, result=str)
+    @pyqtSlot(str, result=str)
     def save_image(self, data_url: str) -> str:
         """Validate a pasted image and save a normalized PNG under app data."""
         try:
@@ -133,7 +133,7 @@ class SpectrumBridge(QObject):
             return ""
         return str(image_path)
 
-    @Slot(str, str, str)
+    @pyqtSlot(str, str, str)
     def fetch_image(self, image_url: str, source_url: str, request_id: str) -> None:
         """Fetch a webpage image asynchronously and store a local PNG copy."""
         image = QUrl(image_url)
@@ -214,7 +214,7 @@ class SpectrumBridge(QObject):
             raise OSError("The image could not be saved to app data.")
         return image_path
 
-    @Slot(result=str)
+    @pyqtSlot(result=str)
     def get_annotations(self) -> str:
         """Return persisted drawing and text-highlight data."""
         try:
@@ -223,7 +223,7 @@ class SpectrumBridge(QObject):
             self.errorOccurred.emit(str(exc))
             return ""
 
-    @Slot(str, result=bool)
+    @pyqtSlot(str, result=bool)
     def save_annotations(self, encoded: str) -> bool:
         """Replace the Spectrum's vector drawings and selected-text highlights."""
         try:
@@ -299,7 +299,7 @@ class SpectrumBridge(QObject):
             return
         raise ValueError("Unsupported Spectrum annotation type.")
 
-    @Slot(result=str)
+    @pyqtSlot(result=str)
     def get_chat_history(self) -> str:
         """Return chronological chat messages and their saved image paths."""
         try:
@@ -320,12 +320,12 @@ class SpectrumBridge(QObject):
             ]
         )
 
-    @Slot(str, str)
+    @pyqtSlot(str, str)
     def send_chat(self, content: str, image_paths_json: str) -> None:
         """Forward a user chat turn to the owning browser window."""
         self.chatRequested.emit(content, image_paths_json)
 
-    @Slot(str, str)
+    @pyqtSlot(str, str)
     def insert_into_note(self, content: str, block_id: str) -> None:
         """Ask the editor to insert an assistant response into the note."""
         self.insertRequested.emit(content, block_id)
