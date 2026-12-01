@@ -2,7 +2,7 @@
 
 import json
 
-from PyQt6.QtCore import QObject, QRunnable, pyqtSignal, pyqtSlot
+from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 
 from .core import distill_sources_to_result
 
@@ -10,8 +10,8 @@ from .core import distill_sources_to_result
 class DistillSignals(QObject):
     """Signals emitted by a background distillation task."""
 
-    finished = pyqtSignal(int, str, str, str, str, str, str)
-    error = pyqtSignal(int, str)
+    finished = Signal(int, str, str, str, str, str, str)
+    error = Signal(int, str)
 
 
 class DistillWorker(QRunnable):
@@ -29,7 +29,7 @@ class DistillWorker(QRunnable):
         self.research_focus = research_focus.strip()
         self.signals = DistillSignals()
 
-    @pyqtSlot()
+    @Slot()
     def run(self) -> None:
         try:
             result = distill_sources_to_result(

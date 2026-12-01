@@ -5,9 +5,9 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from PyQt6.QtCore import QStandardPaths
+from PySide6.QtCore import QStandardPaths
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 
 class Database:
@@ -69,6 +69,59 @@ class Database:
     @staticmethod
     def _apply_migration(connection: sqlite3.Connection, version: int) -> None:
         """Apply one versioned schema migration."""
+        if version == 2:
+            statements = (
+                """
+                CREATE TABLE IF NOT EXISTS sync_manifest (
+                    entity_type TEXT NOT NULL,
+                    entity_key TEXT NOT NULL,
+                    s3_key TEXT NOT NULL,
+                    local_hash TEXT NOT NULL,
+                    remote_hash TEXT NOT NULL,
+                    s3_etag TEXT NOT NULL DEFAULT '',
+                    last_synced_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (entity_type, entity_key)
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS sync_tombstones (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entity_type TEXT NOT NULL,
+                    entity_key TEXT NOT NULL,
+                    s3_key TEXT NOT NULL DEFAULT '',
+                    deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(entity_type, entity_key)
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS synced_files (
+                    relative_path TEXT PRIMARY KEY,
+                    sha256 TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    s3_key TEXT NOT NULL DEFAULT '',
+                    s3_etag TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS sync_diff_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    user_id TEXT NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    entity_key TEXT NOT NULL,
+                    s3_key TEXT NOT NULL DEFAULT '',
+                    diff_kind TEXT NOT NULL,
+                    action_taken TEXT NOT NULL,
+                    local_hash TEXT NOT NULL DEFAULT '',
+                    remote_hash TEXT NOT NULL DEFAULT '',
+                    details_json TEXT NOT NULL DEFAULT '{}'
+                )
+                """,
+            )
+            for statement in statements:
+                connection.execute(statement)
+            return
         if version != 1:
             raise RuntimeError(f"No database migration is defined for version {version}.")
         statements = (

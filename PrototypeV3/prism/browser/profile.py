@@ -5,8 +5,8 @@ from __future__ import annotations
 import platform
 from pathlib import Path
 
-from PyQt6.QtCore import QStandardPaths
-from PyQt6.QtWebEngineCore import QWebEngineProfile, QWebEngineSettings
+from PySide6.QtCore import QStandardPaths
+from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineSettings
 
 CHROME_STABLE_MAJOR = 158
 

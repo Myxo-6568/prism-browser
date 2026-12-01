@@ -1,12 +1,12 @@
 # Prism
 
-Prism is a PyQt6 research browser that combines persistent browsing with
+Prism is a PySide6 research browser that combines persistent browsing with
 AI-assisted tab distillation and editable research notes called **Spectrums**.
 
 ## Requirements
 
 - Python 3.10 or newer
-- PyQt6 and Qt WebEngine supported on your desktop operating system
+- PySide6 and Qt WebEngine supported on your desktop operating system
 - A Gemini API key for AI features (ordinary browsing works without one)
 
 ## Install and run
@@ -38,7 +38,7 @@ code or share them in logs.
 
 - Persistent browser profile and restored tabs
 - Resizable vertical tabs with drag-to-reorder, pinning and bookmarks
-- Light, dark and system themes with accent choices
+- A custom dark accent theme, persistent bookmarks and pinned tabs
 - Keyboard shortcuts: Ctrl/Cmd+T (new tab), Ctrl/Cmd+W (close tab) and
   Ctrl/Cmd+L (focus address bar); press `8` to reopen the last used Spectrum
   and `9` to reopen the last closed Distill tab
@@ -69,11 +69,11 @@ availability and applicable API quotas.
 ```text
 prism/
   assets/       Local HTML, CSS, JavaScript and image assets
-  browser/      Web profile and browser helpers
+  browser/      Web profile, tab state, and browser helpers
   distill/      Web extraction, Markdown rendering and Gemini worker
   spectrum/     Spectrum editor bridge and asynchronous AI chat
   storage/      SQLite database and repository layer
-  ui/           Dialogs and shared UI helpers
+  ui/           Sidebar, homepage, theme, dialogs, and shared UI helpers
 test.py         Browser application launcher and main-window integration
 distiller.py    Compatibility entry point for distillation helpers
 ```

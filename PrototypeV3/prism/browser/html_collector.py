@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal
-from PyQt6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtWebEngineWidgets import QWebEngineView
 
 
 class HtmlCollector(QObject):
     """Gather selected pages asynchronously and finish once or on timeout."""
 
-    finished = pyqtSignal(object, object)
+    finished = Signal(object, object)
 
     def __init__(
         self, views: list[QWebEngineView], timeout_ms: int = 20_000, parent=None
