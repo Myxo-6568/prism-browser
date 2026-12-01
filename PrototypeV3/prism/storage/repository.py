@@ -1,8 +1,11 @@
-"""Repository operations for saved distillations and their sources."""
+"""Repository operations for saved distillations, Spectrums, and sync state."""
 
 from __future__ import annotations
 
 import json
+import sqlite3
+import uuid
+from contextlib import closing
 from dataclasses import dataclass
 
 from .db import Database
@@ -56,6 +59,61 @@ class SpectrumChatMessage:
     created_at: str
 
 
+@dataclass(frozen=True)
+class SyncDiffRecord:
+    """A recorded comparison or sync action between S3 and SQLite."""
+
+    id: int
+    recorded_at: str
+    user_id: str
+    entity_type: str
+    entity_key: str
+    s3_key: str
+    diff_kind: str
+    action_taken: str
+    local_hash: str
+    remote_hash: str
+    details_json: str
+
+
+@dataclass(frozen=True)
+class SyncedFileRecord:
+    """Metadata for a local file tracked against S3 backup."""
+
+    relative_path: str
+    sha256: str
+    size_bytes: int
+    s3_key: str
+    s3_etag: str
+    updated_at: str
+
+
+def _record_tombstone(
+    connection: sqlite3.Connection, entity_type: str, entity_key: str
+) -> None:
+    """Record a local deletion so the next cloud sync deletes it from S3."""
+    if not entity_key:
+        return
+    manifest_row = connection.execute(
+        """
+        SELECT s3_key FROM sync_manifest
+        WHERE entity_type = ? AND entity_key = ?
+        """,
+        (entity_type, entity_key),
+    ).fetchone()
+    s3_key = str(manifest_row["s3_key"]) if manifest_row else ""
+    connection.execute(
+        """
+        INSERT INTO sync_tombstones (entity_type, entity_key, s3_key, deleted_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(entity_type, entity_key) DO UPDATE SET
+            s3_key = COALESCE(NULLIF(excluded.s3_key, ''), sync_tombstones.s3_key),
+            deleted_at = CURRENT_TIMESTAMP
+        """,
+        (entity_type, entity_key, s3_key),
+    )
+
+
 class LibraryRepository:
     """Encapsulate queries used by the distillation library UI."""
 
@@ -71,13 +129,16 @@ class LibraryRepository:
         sources: list[dict[str, str]],
     ) -> int:
         """Persist a distillation and all of its source metadata."""
-        with self.database.connect() as connection:
+        sync_id = uuid.uuid4().hex
+        with closing(self.database.connect()) as connection, connection:
             cursor = connection.execute(
                 """
-                INSERT INTO distillations (title, mode, markdown, html)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO distillations (
+                    title, mode, markdown, html, sync_id, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
-                (title, mode, markdown, html),
+                (title, mode, markdown, html, sync_id),
             )
             distillation_id = int(cursor.lastrowid)
             connection.executemany(
@@ -99,7 +160,7 @@ class LibraryRepository:
     def search_distillations(self, query: str = "") -> list[DistillationRecord]:
         """Search saved titles, Markdown, and source URLs."""
         pattern = f"%{query.strip()}%"
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection:
             rows = connection.execute(
                 """
                 SELECT d.id, d.created_at, d.title, d.mode, d.markdown, d.html,
@@ -126,7 +187,7 @@ class LibraryRepository:
 
     def get_distillation(self, distillation_id: int) -> DistillationRecord | None:
         """Fetch one saved distillation by its database ID."""
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection:
             row = connection.execute(
                 """
                 SELECT d.id, d.created_at, d.title, d.mode, d.markdown, d.html,
@@ -145,16 +206,22 @@ class LibraryRepository:
         return DistillationRecord(**dict(row)) if row else None
 
     def delete_distillation(self, distillation_id: int) -> bool:
-        """Delete a distillation and its sources; return whether a row existed."""
-        with self.database.connect() as connection:
+        """Delete a distillation and record a cloud-sync tombstone if needed."""
+        with closing(self.database.connect()) as connection, connection:
+            row = connection.execute(
+                "SELECT sync_id FROM distillations WHERE id = ?",
+                (distillation_id,),
+            ).fetchone()
             cursor = connection.execute(
                 "DELETE FROM distillations WHERE id = ?", (distillation_id,)
             )
+            if cursor.rowcount > 0 and row and row["sync_id"]:
+                _record_tombstone(connection, "distillation", str(row["sync_id"]))
             return cursor.rowcount > 0
 
     def get_setting(self, key: str, default: str = "") -> str:
         """Return a setting value, or the supplied default when unset."""
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection:
             row = connection.execute(
                 "SELECT value FROM settings WHERE key = ?", (key,)
             ).fetchone()
@@ -162,14 +229,70 @@ class LibraryRepository:
 
     def set_setting(self, key: str, value: str) -> None:
         """Insert or update a persisted application setting."""
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 """
-                INSERT INTO settings (key, value) VALUES (?, ?)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                INSERT INTO settings (key, value, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = CURRENT_TIMESTAMP
                 """,
                 (key, value),
             )
+            connection.execute(
+                """
+                DELETE FROM sync_tombstones
+                WHERE entity_type = 'setting' AND entity_key = ?
+                """,
+                (key,),
+            )
+
+    def delete_setting(self, key: str) -> bool:
+        """Delete an application setting and record a cloud-sync tombstone."""
+        with closing(self.database.connect()) as connection, connection:
+            cursor = connection.execute(
+                "DELETE FROM settings WHERE key = ?", (key,)
+            )
+            if cursor.rowcount > 0:
+                _record_tombstone(connection, "setting", key)
+            return cursor.rowcount > 0
+
+    def list_settings(self) -> dict[str, str]:
+        """Return all persisted settings as a key-value mapping."""
+        with closing(self.database.connect()) as connection:
+            rows = connection.execute(
+                "SELECT key, value FROM settings ORDER BY key"
+            ).fetchall()
+        return {str(row["key"]): str(row["value"]) for row in rows}
+
+    def list_sync_diffs(self, limit: int = 100) -> list[SyncDiffRecord]:
+        """Return recent cloud-vs-SQLite diff and sync log entries."""
+        with closing(self.database.connect()) as connection:
+            rows = connection.execute(
+                """
+                SELECT id, recorded_at, user_id, entity_type, entity_key,
+                       s3_key, diff_kind, action_taken, local_hash,
+                       remote_hash, details_json
+                FROM sync_diff_log
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [SyncDiffRecord(**dict(row)) for row in rows]
+
+    def list_synced_files(self) -> list[SyncedFileRecord]:
+        """Return metadata for local files tracked in SQLite."""
+        with closing(self.database.connect()) as connection:
+            rows = connection.execute(
+                """
+                SELECT relative_path, sha256, size_bytes, s3_key, s3_etag, updated_at
+                FROM synced_files
+                ORDER BY relative_path
+                """
+            ).fetchall()
+        return [SyncedFileRecord(**dict(row)) for row in rows]
 
 
 class SpectrumRepository:
@@ -189,11 +312,14 @@ class SpectrumRepository:
     ) -> int:
         """Create or update a Spectrum, retaining IDs for existing blocks."""
         normalized_title = title.strip() or "Untitled Spectrum"
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             if spectrum_id is None:
                 cursor = connection.execute(
-                    "INSERT INTO spectrums (title, source_url) VALUES (?, ?)",
-                    (normalized_title, source_url),
+                    """
+                    INSERT INTO spectrums (title, source_url, sync_id)
+                    VALUES (?, ?, ?)
+                    """,
+                    (normalized_title, source_url, uuid.uuid4().hex),
                 )
                 spectrum_id = int(cursor.lastrowid)
             else:
@@ -238,10 +364,17 @@ class SpectrumRepository:
                     cursor = connection.execute(
                         """
                         INSERT INTO spectrum_blocks
-                            (spectrum_id, position, kind, content, source_url)
-                        VALUES (?, ?, ?, ?, ?)
+                            (spectrum_id, position, kind, content, source_url, sync_id)
+                        VALUES (?, ?, ?, ?, ?, ?)
                         """,
-                        (spectrum_id, position, kind, content, source),
+                        (
+                            spectrum_id,
+                            position,
+                            kind,
+                            content,
+                            source,
+                            uuid.uuid4().hex,
+                        ),
                     )
                     requested_ids.add(int(cursor.lastrowid))
 
@@ -261,7 +394,7 @@ class SpectrumRepository:
 
     def get_spectrum(self, spectrum_id: int) -> SpectrumRecord | None:
         """Fetch a Spectrum and its blocks in saved order."""
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection:
             row = connection.execute(
                 """
                 SELECT id, created_at, updated_at, title, source_url
@@ -291,7 +424,7 @@ class SpectrumRepository:
 
     def list_spectrums(self) -> list[SpectrumRecord]:
         """Return saved Spectrums newest-updated first."""
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection:
             ids = connection.execute(
                 "SELECT id FROM spectrums ORDER BY updated_at DESC, id DESC"
             ).fetchall()
@@ -299,16 +432,22 @@ class SpectrumRepository:
         return [record for record in records if record is not None]
 
     def delete_spectrum(self, spectrum_id: int) -> bool:
-        """Delete a Spectrum and its dependent blocks."""
-        with self.database.connect() as connection:
+        """Delete a Spectrum and record a cloud-sync tombstone if needed."""
+        with closing(self.database.connect()) as connection, connection:
+            row = connection.execute(
+                "SELECT sync_id FROM spectrums WHERE id = ?",
+                (spectrum_id,),
+            ).fetchone()
             cursor = connection.execute(
                 "DELETE FROM spectrums WHERE id = ?", (spectrum_id,)
             )
+            if cursor.rowcount > 0 and row and row["sync_id"]:
+                _record_tombstone(connection, "spectrum", str(row["sync_id"]))
             return cursor.rowcount > 0
 
     def get_annotations(self, spectrum_id: int) -> list[dict[str, object]]:
         """Return persisted drawing and text-highlight annotation payloads."""
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection:
             rows = connection.execute(
                 """
                 SELECT block_id, data_json FROM spectrum_annotations
@@ -331,7 +470,7 @@ class SpectrumRepository:
         self, spectrum_id: int, annotations: list[dict[str, object]]
     ) -> None:
         """Replace a Spectrum's annotations in one validated transaction."""
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             exists = connection.execute(
                 "SELECT 1 FROM spectrums WHERE id = ?", (spectrum_id,)
             ).fetchone()
@@ -393,18 +532,19 @@ class SpectrumRepository:
         """Persist a user or assistant message with optional app-data image paths."""
         if role not in {"user", "assistant"}:
             raise ValueError("Chat message role must be user or assistant.")
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             cursor = connection.execute(
                 """
                 INSERT INTO chat_messages
-                    (spectrum_id, role, content, image_paths_json)
-                VALUES (?, ?, ?, ?)
+                    (spectrum_id, role, content, image_paths_json, sync_id)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
                     spectrum_id,
                     role,
                     content,
                     json.dumps(image_paths or []),
+                    uuid.uuid4().hex,
                 ),
             )
             connection.execute(
@@ -415,7 +555,7 @@ class SpectrumRepository:
 
     def list_chat_messages(self, spectrum_id: int) -> list[SpectrumChatMessage]:
         """Return the chronological persisted chat for a Spectrum."""
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection:
             rows = connection.execute(
                 """
                 SELECT id, role, content, image_paths_json, created_at

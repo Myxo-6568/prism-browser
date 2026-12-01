@@ -48,6 +48,7 @@ from prism.ui.library import LibraryDialog
 from prism.ui.logo import load_prism_icon
 from prism.ui.settings import SettingsDialog
 from prism.ui.spectrum_dialog import SpectrumDialog
+from prism.ui.sync_dialog import SyncDialog
 
 
 HOME_URL = "./prism/assets/home.html"
@@ -215,6 +216,11 @@ class MainWindow(QMainWindow):
         self.library_button.setObjectName("chromeButton")
         self.library_button.clicked.connect(self.open_library)
         chrome.addWidget(self.library_button)
+        self.sync_button = QPushButton("Cloud Sync")
+        self.sync_button.setObjectName("chromeButton")
+        self.sync_button.setToolTip("Compare and sync storage with cloud backup")
+        self.sync_button.clicked.connect(self.open_sync_dialog)
+        chrome.addWidget(self.sync_button)
         self.settings_button = QPushButton("Settings")
         self.settings_button.setObjectName("chromeButton")
         self.settings_button.clicked.connect(self.open_settings)
@@ -1810,6 +1816,21 @@ class MainWindow(QMainWindow):
         if record is None:
             return
         self.open_distillation_record(record)
+
+    def open_sync_dialog(self):
+        """Open the cloud comparison, backup, and sync dialog."""
+        dialog = SyncDialog(self.library, self.thread_pool, self)
+        dialog.dataUpdated.connect(self._reload_synced_state)
+        dialog.exec()
+
+    def _reload_synced_state(self):
+        """Refresh browser appearance and open Spectrum tabs after cloud retrieval."""
+        self.theme = self.library.get_setting("theme", "system")
+        self.accent = self.library.get_setting("accent", "violet")
+        self.background_path = self.library.get_setting("home_background", "")
+        self.apply_theme()
+        for view in list(self._spectrum_tab_ids):
+            self._run_spectrum_js(view, "prismReloadSpectrum")
 
     def closeEvent(self, event):
         self._save_session_state()

@@ -3,11 +3,28 @@
 from __future__ import annotations
 
 import sqlite3
+import uuid
+from contextlib import closing
 from pathlib import Path
 
-from PyQt6.QtCore import QStandardPaths
+from PyQt6.QtCore import QCoreApplication, QStandardPaths
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
+
+
+def default_app_data_dir() -> Path:
+    """Return Prism's OS app-data directory even when running without a GUI."""
+    if not QCoreApplication.organizationName():
+        QCoreApplication.setOrganizationName("Prism")
+    if not QCoreApplication.applicationName():
+        QCoreApplication.setApplicationName("Prism")
+    data_dir = Path(
+        QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppDataLocation
+        )
+    )
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir
 
 
 class Database:
@@ -15,12 +32,7 @@ class Database:
 
     def __init__(self, path: str | Path | None = None):
         if path is None:
-            data_dir = Path(
-                QStandardPaths.writableLocation(
-                    QStandardPaths.StandardLocation.AppDataLocation
-                )
-            )
-            data_dir.mkdir(parents=True, exist_ok=True)
+            data_dir = default_app_data_dir()
             path = data_dir / "prism.sqlite3"
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -36,7 +48,7 @@ class Database:
 
     def initialize(self) -> None:
         """Create the schema and apply any pending forward migrations."""
-        with self.connect() as connection:
+        with closing(self.connect()) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS schema_version (
@@ -69,8 +81,16 @@ class Database:
     @staticmethod
     def _apply_migration(connection: sqlite3.Connection, version: int) -> None:
         """Apply one versioned schema migration."""
-        if version != 1:
-            raise RuntimeError(f"No database migration is defined for version {version}.")
+        if version == 1:
+            Database._apply_migration_v1(connection)
+            return
+        if version == 2:
+            Database._apply_migration_v2(connection)
+            return
+        raise RuntimeError(f"No database migration is defined for version {version}.")
+
+    @staticmethod
+    def _apply_migration_v1(connection: sqlite3.Connection) -> None:
         statements = (
             """
             CREATE TABLE distillations (
@@ -138,4 +158,91 @@ class Database:
             """,
         )
         for statement in statements:
+            connection.execute(statement)
+
+    @staticmethod
+    def _apply_migration_v2(connection: sqlite3.Connection) -> None:
+        """Add sync identifiers, timestamps, and S3 sync tracking tables."""
+        alter_statements = (
+            "ALTER TABLE distillations ADD COLUMN sync_id TEXT",
+            "ALTER TABLE distillations ADD COLUMN updated_at TEXT",
+            "ALTER TABLE spectrums ADD COLUMN sync_id TEXT",
+            "ALTER TABLE spectrum_blocks ADD COLUMN sync_id TEXT",
+            "ALTER TABLE chat_messages ADD COLUMN sync_id TEXT",
+            "ALTER TABLE settings ADD COLUMN updated_at TEXT",
+        )
+        for statement in alter_statements:
+            connection.execute(statement)
+
+        connection.execute(
+            "UPDATE distillations SET updated_at = created_at WHERE updated_at IS NULL"
+        )
+        connection.execute(
+            "UPDATE settings SET updated_at = CURRENT_TIMESTAMP WHERE updated_at IS NULL"
+        )
+
+        for table in ("distillations", "spectrums", "spectrum_blocks", "chat_messages"):
+            rows = connection.execute(
+                f"SELECT id FROM {table} WHERE sync_id IS NULL OR sync_id = ''"
+            ).fetchall()
+            for row in rows:
+                connection.execute(
+                    f"UPDATE {table} SET sync_id = ? WHERE id = ?",
+                    (uuid.uuid4().hex, int(row["id"])),
+                )
+            connection.execute(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_sync_id "
+                f"ON {table}(sync_id)"
+            )
+
+        sync_tables = (
+            """
+            CREATE TABLE IF NOT EXISTS sync_manifest (
+                entity_type TEXT NOT NULL,
+                entity_key TEXT NOT NULL,
+                s3_key TEXT NOT NULL,
+                local_hash TEXT NOT NULL,
+                remote_hash TEXT NOT NULL,
+                s3_etag TEXT NOT NULL DEFAULT '',
+                last_synced_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (entity_type, entity_key)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS sync_tombstones (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                entity_type TEXT NOT NULL,
+                entity_key TEXT NOT NULL,
+                s3_key TEXT NOT NULL DEFAULT '',
+                deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(entity_type, entity_key)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS synced_files (
+                relative_path TEXT PRIMARY KEY,
+                sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                s3_key TEXT NOT NULL DEFAULT '',
+                s3_etag TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS sync_diff_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                user_id TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_key TEXT NOT NULL,
+                s3_key TEXT NOT NULL DEFAULT '',
+                diff_kind TEXT NOT NULL,
+                action_taken TEXT NOT NULL,
+                local_hash TEXT NOT NULL DEFAULT '',
+                remote_hash TEXT NOT NULL DEFAULT '',
+                details_json TEXT NOT NULL DEFAULT '{}'
+            )
+            """,
+        )
+        for statement in sync_tables:
             connection.execute(statement)
