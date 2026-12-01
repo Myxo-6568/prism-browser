@@ -40,7 +40,8 @@ code or share them in logs.
 - Resizable vertical tabs with drag-to-reorder, pinning and bookmarks
 - Light, dark and system themes with accent choices
 - Keyboard shortcuts: Ctrl/Cmd+T (new tab), Ctrl/Cmd+W (close tab) and
-  Ctrl/Cmd+L (focus address bar)
+  Ctrl/Cmd+L (focus address bar); press `8` to reopen the last used Spectrum
+  and `9` to reopen the last closed Distill tab
 - Distill selected tabs together or compare them; results are saved in Library
 - Distill and Spectrum dialogs accept an optional research question so the AI
   can filter irrelevant page content and compare the attributes that matter
