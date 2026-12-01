@@ -1,4 +1,5 @@
 # Prism
+#.\.venv\Scripts\python.exe readme_generator.py --root . --problem-statement docs\problem-statement.md
 
 Prism is a PyQt6 research browser that combines persistent browsing with
 AI-assisted tab distillation and editable research notes called **Spectrums**.
